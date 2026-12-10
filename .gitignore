@@ -1,5 +1,6 @@
-# Preuves d'exploit (regénérées par les scripts)
+# Preuves d'exploit / offsets (regénérés par les scripts)
 **/out/p1
+CVE-2026-109618-php2shell/docker/offsets.env
 **/__pycache__/
 *.pyc
 .DS_Store

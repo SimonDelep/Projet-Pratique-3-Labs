@@ -40,12 +40,16 @@ docker ps --filter name=php2shell-target
 
 ### Étape 2 — Présentation de la vulnérabilité (10 pts)
 
-**Points à couvrir :**
+Support détaillé avec **schémas Mermaid**, périmètre « ce qui est touché » et **transition vers le correctif** :  
+→ [`CVE-2026-109618-php2shell/docs/ETAPE2-PRESENTATION.md`](CVE-2026-109618-php2shell/docs/ETAPE2-PRESENTATION.md)
+
+**Points à couvrir (résumé) :**
 
 - **CVE-2026-109618** : exécution de code à distance via requêtes HTTP multipart et mécanisme **session upload progress** (RFC 1867).
 - **CVE-2026-109619** (liée) : autres chemins d’état global obsolète après OOM — même famille « php2shell ».
 - Gravité élevée ; correctifs éditeur existent, mais le projet impose un **durcissement sans upgrade**.
 - Vecteur : **POST multipart**, sans authentification, vers une page PHP (ici `index.php`).
+- **Amorce correctif** : `session.upload_progress.enabled = Off` coupe le chemin de code dans **ext/session** (détail en étape 5).
 
 ---
 
@@ -66,7 +70,7 @@ cat out/p1
 
 **Explication courte :** Le script `poc_109618.py` enchaîne plusieurs requêtes HTTP pour fuiter des adresses mémoire puis déclencher l’exécution de la commande `id` (écrite dans `/out/p1` dans le conteneur).
 
-**Note technique :** `up.sh` génère `out/offsets.env` (symboles dans `libphp.so`). Sans cela, l’étape 2 du PoC peut échouer. Le **stage 3** peut échouer une fois sur deux : `exploit.sh` relance automatiquement la chaîne (jusqu’à 6 fois) en redémarrant le conteneur entre les passes.
+**Note technique :** `up.sh` génère `docker/offsets.env` (symboles dans `libphp.so`). Sans cela, l’étape 2 du PoC peut échouer. Le **stage 3** peut échouer une fois sur deux : `exploit.sh` relance automatiquement la chaîne (jusqu’à 6 fois) en redémarrant le conteneur entre les passes.
 
 ---
 
@@ -305,7 +309,8 @@ Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis l
 |----------|--------|
 | php2shell : stages 1–2 OK mais `EXPLOIT_FAILED` au stage 3 | **Normal** (exploit probabiliste). Relancer `./scripts/exploit.sh` (plusieurs passes + restart auto) ou `MAX_RUNS=10 ./scripts/exploit.sh` |
 | php2shell : `LIBPHP_LEAK_FAILED` | Relancer `./scripts/up.sh` (régénère `out/offsets.env`), relancer `./scripts/exploit.sh` |
-| php2shell : permission sur `out/` | `chmod 777 out` puis `./scripts/up.sh` |
+| php2shell : `Permission denied` sur `offsets.env` | Une ancienne version faisait `chown www-data` sur `out/`. Exécuter : `sudo chown -R $(id -un):$(id -gn) CVE-2026-109618-php2shell/out && chmod 777 CVE-2026-109618-php2shell/out`, puis `./scripts/up.sh` |
+| php2shell : permission sur `out/p1` | `./scripts/fix-out-perms.sh` ou `chmod 777 out` |
 | ActiveMQ : pas de fichier dans `/tmp` | Vérifier `./scripts/host-ip.sh` et que le port 6666 n’est pas bloqué ; relancer `./scripts/up.sh` |
 | ActiveMQ : conteneur en restart loop | Vérifier `ACTIVEMQ_OPTS=-XX:-UseContainerSupport` dans `docker-compose.yml` ; voir logs `docker logs activemq-cve-2023-46604` |
 | ActiveMQ : `up.sh` timeout | La console peut répondre **401** : le script l’accepte comme « service démarré » |
