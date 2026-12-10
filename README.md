@@ -1,0 +1,333 @@
+# Projet pratique 3 — Guide vidéo (support oral)
+
+Dossier **autonome** pour enregistrer deux vidéos (une par CVE), dans l’ordre imposé par l’énoncé : chargement → présentation → exploit → explication → correctif → application → échec de l’exploit.
+
+| Dossier | CVE | Logiciel |
+|---------|-----|----------|
+| [CVE-2026-109618-php2shell/](CVE-2026-109618-php2shell/) | CVE-2026-109618 (+ mention CVE-2026-109619) | PHP (Apache mod_php) |
+| [CVE-2023-46604-activemq/](CVE-2023-46604-activemq/) | CVE-2023-46604 | Apache ActiveMQ 5.17.3 (Vulhub) |
+
+**Prérequis communs :** Docker, Docker Compose, Python 3, `curl`. Travail sur **VM** ; ports en `127.0.0.1` quand c’est possible.
+
+> **ActiveMQ :** le `docker-compose.yml` désactive le support conteneur Java (`-XX:-UseContainerSupport`) et retire le JDWP Vulhub pour éviter un crash JVM sur certains noyaux (cgroup v2). La console web répond souvent en **401** — c’est normal.
+
+**Correctif noté :** configuration / durcissement sur la **même version vulnérable** — pas une simple mise à jour comme seule solution.
+
+---
+
+## Vidéo 1 — php2shell (CVE-2026-109618)
+
+Répertoire de travail :
+
+```bash
+cd CVE-2026-109618-php2shell
+```
+
+### Étape 1 — Chargement de l’environnement (10 pts)
+
+**À montrer :** terminal, commandes, `docker ps`, nom d’image.
+
+```bash
+./scripts/up.sh
+docker ps --filter name=php2shell-target
+```
+
+**Explication à dire :** On déploie l’image officielle **`php:8.4.26-apache`** (Docker Hub, vérification annexe). Le lab monte un `php.ini` volontairement propice à l’exploit (`memory_limit` 8M, `session.upload_progress.enabled` activé) et Apache en **prefork à un seul worker**, comme requis par le PoC.
+
+**Vérification annexe :** [https://hub.docker.com/_/php](https://hub.docker.com/_/php) — image maintenue par Docker Library.
+
+---
+
+### Étape 2 — Présentation de la vulnérabilité (10 pts)
+
+**Points à couvrir :**
+
+- **CVE-2026-109618** : exécution de code à distance via requêtes HTTP multipart et mécanisme **session upload progress** (RFC 1867).
+- **CVE-2026-109619** (liée) : autres chemins d’état global obsolète après OOM — même famille « php2shell ».
+- Gravité élevée ; correctifs éditeur existent, mais le projet impose un **durcissement sans upgrade**.
+- Vecteur : **POST multipart**, sans authentification, vers une page PHP (ici `index.php`).
+
+---
+
+### Étape 3 — Démonstration de l’exploit (10 pts)
+
+```bash
+./scripts/exploit.sh
+```
+
+**Succès attendu :**
+
+- Ligne `PROOF: uid=33(www-data)...`
+- Fichier de preuve :
+
+```bash
+cat out/p1
+```
+
+**Explication courte :** Le script `poc_109618.py` enchaîne plusieurs requêtes HTTP pour fuiter des adresses mémoire puis déclencher l’exécution de la commande `id` (écrite dans `/out/p1` dans le conteneur).
+
+**Note technique :** `up.sh` génère `out/offsets.env` (symboles dans `libphp.so`). Sans cela, l’étape 2 du PoC peut échouer.
+
+---
+
+### Étape 4 — Pourquoi l’exploit fonctionne (20 pts)
+
+**Fil narratif suggéré :**
+
+1. PHP active par défaut le suivi de progression des uploads (`session.upload_progress.enabled`).
+2. Le gestionnaire de session stocke des **pointeurs** vers des buckets dans un `HashTable` de progression.
+3. Une requête multipart volumineuse provoque une pression mémoire (OOM) et des cycles de mise à jour du HashTable : les pointeurs deviennent **invalides** (use-after-free / état incohérent).
+4. L’attaquant réutilise ce tas pour placer des structures contrôlées ; à l’arrêt de la requête, PHP appelle des destructeurs / fonctions internes de manière détournée → **exécution de commande** (`system` / `zif_system`).
+
+**À montrer (optionnel) :** `docker/php.ini` avec `session.upload_progress.enabled = On` et `memory_limit = 8M`.
+
+---
+
+### Étape 5 — Correctif proposé et justifié (20 pts)
+
+**Correctif retenu :** désactiver le mécanisme vulnérable dans la configuration PHP **sans changer de version** :
+
+```ini
+session.upload_progress.enabled = Off
+```
+
+Fichier de référence : `mitigations/php.ini.hardened`
+
+**Justification :**
+
+- Le vecteur démontré **dépend** de la progression d’upload en session ; le désactiver supprime la primitive sans casser les uploads fichiers classiques (seule la barre de progression côté session disparaît).
+- Applicable tout de suite sur des versions encore vulnérables en production.
+- Alternative (non montée par défaut ici) : `mitigations/.htaccess` bloque les requêtes `multipart/form-data` avant PHP — plus brutal pour les formulaires.
+
+**Ne pas présenter comme *votre* correctif noté :** passer à `php:8.4.27-apache` (correctif éditeur seulement).
+
+---
+
+### Étape 6 — Application du correctif (20 pts)
+
+```bash
+./scripts/apply-mitigation.sh
+```
+
+**À montrer :**
+
+```bash
+docker exec php2shell-target php -i | grep session.upload_progress.enabled
+```
+
+La valeur doit être **Off**. L’image Docker reste **8.4.26**.
+
+---
+
+### Étape 7 — L’exploit ne fonctionne plus (10 pts)
+
+```bash
+rm -f out/p1
+./scripts/exploit.sh
+```
+
+**Succès pour la vidéo :** le script se termine en erreur (ex. `HEAP_LEAK_FAILED`), **pas** de `PROOF`, pas de `out/p1`.
+
+**Pour réentraînement seulement :**
+
+```bash
+./scripts/restore-vulnerable.sh
+```
+
+**Arrêt du lab :**
+
+```bash
+./scripts/down.sh
+```
+
+---
+
+## Vidéo 2 — ActiveMQ (CVE-2023-46604)
+
+Répertoire de travail :
+
+```bash
+cd CVE-2023-46604-activemq
+```
+
+### Étape 1 — Chargement de l’environnement Vulhub (10 pts)
+
+```bash
+./scripts/up.sh
+docker ps --filter name=activemq-cve-2023-46604
+curl -sI http://127.0.0.1:8161/ | head -5
+```
+
+**Explication :** Environnement **[Vulhub](https://github.com/vulhub/vulhub)** : image `vulhub/activemq:5.17.3`, binaire ActiveMQ téléchargé depuis `archive.apache.org` (voir Dockerfile dans `vulhub/base/activemq/5.17.3/`). Ports utiles :
+
+| Port | Rôle |
+|------|------|
+| 8161 | Console web |
+| 61616 | **OpenWire** (vecteur de la CVE) |
+
+Configuration montée : `mitigations/activemq.runtime.xml` (mode vulnérable au démarrage).
+
+---
+
+### Étape 2 — Présentation de la vulnérabilité (10 pts)
+
+- **CVE-2023-46604** : désérialisation non sécurisée sur le protocole **OpenWire** (TCP 61616).
+- Versions ActiveMQ **&lt; 5.18.2** affectées ; ici **5.17.3** volontairement.
+- Un attaquant avec accès réseau au broker peut envoyer des types de classes sérialisées malveillantes → **RCE**.
+- Référence : [avis Apache](https://activemq.apache.org/news/cve-2023-46604).
+
+---
+
+### Étape 3 — Démonstration de l’exploit (10 pts)
+
+```bash
+./scripts/exploit.sh
+```
+
+Le script :
+
+1. Démarre un serveur HTTP local (`python3 -m http.server 6666`) pour servir `poc.xml`.
+2. Envoie une charge OpenWire avec `poc.py` vers `127.0.0.1:61616`.
+3. Vérifie la preuve dans le conteneur.
+
+**Preuve manuelle :**
+
+```bash
+./scripts/verify.sh
+# ou
+docker exec activemq-cve-2023-46604 ls -la /tmp/activeMQ-RCE-success
+```
+
+Le fichier `/tmp/activeMQ-RCE-success` prouve l’exécution de `touch` défini dans `poc.xml`.
+
+**IP hôte pour le XML :** ActiveMQ (Java) dans Docker doit récupérer `poc.xml` depuis la machine hôte. Le script utilise :
+
+```bash
+./scripts/host-ip.sh
+```
+
+Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis le conteneur** (souvent l’IP source de la route par défaut, pas `127.0.0.1`).
+
+---
+
+### Étape 4 — Pourquoi l’exploit fonctionne (20 pts)
+
+**Fil narratif :**
+
+1. `poc.py` ouvre une socket TCP vers le port **61616** et envoie une trame **OpenWire** conforme au protocole.
+2. Il force le broker à instancier la classe Java `org.springframework.context.support.ClassPathXmlApplicationContext`.
+3. Le constructeur charge une **URL externe** pointant vers `poc.xml` (serveur HTTP de l’attaquant).
+4. Spring parse le XML et crée un bean `java.lang.ProcessBuilder` avec `init-method="start"` → la JVM exécute **`touch /tmp/activeMQ-RCE-success`**.
+5. Problème de fond : **chaîne de désérialisation / chargement distant** non maîtrisée sur un service exposé.
+
+**À montrer brièvement :** extraits de `poc.py` (nom de classe + URL XML) et `poc.xml` (ProcessBuilder).
+
+---
+
+### Étape 5 — Correctif proposé et justifié (20 pts)
+
+**Correctif retenu :** sur la version **5.17.3**, **désactiver le connecteur OpenWire** dans `activemq.xml` (fichier `mitigations/activemq.mitigated.xml`).
+
+**Justification :**
+
+- La CVE est **spécifique au protocole OpenWire** sur 61616 ; sans ce connecteur, la charge de `poc.py` n’a plus de service cible.
+- Permet de rester sur une version « legacy » tout en supprimant le vecteur, en complément d’un patch ultérieur.
+- Alternative complémentaire : pare-feu bloquant 61616 — utile en défense en profondeur.
+
+**Ne pas présenter comme *votre* correctif noté :** « installer ActiveMQ 5.18.2+ » seul.
+
+---
+
+### Étape 6 — Application du correctif (20 pts)
+
+```bash
+./scripts/apply-mitigation.sh
+```
+
+**À montrer :** le connecteur `openwire` est commenté dans `mitigations/activemq.mitigated.xml` ; le broker redémarre avec `activemq.runtime.xml` mis à jour. La version d’image reste **5.17.3**.
+
+---
+
+### Étape 7 — L’exploit ne fonctionne plus (10 pts)
+
+```bash
+./scripts/exploit.sh || true
+./scripts/verify.sh || true
+```
+
+**Succès pour la vidéo :** pas de fichier `/tmp/activeMQ-RCE-success` (connexion OpenWire refusée ou payload sans effet).
+
+**Réentraînement :**
+
+```bash
+./scripts/restore-vulnerable.sh
+```
+
+**Arrêt :**
+
+```bash
+./scripts/down.sh
+```
+
+---
+
+## Récapitulatif des commandes
+
+### php2shell
+
+| Action | Commande |
+|--------|----------|
+| Démarrer | `cd CVE-2026-109618-php2shell && ./scripts/up.sh` |
+| Exploiter | `./scripts/exploit.sh` |
+| Preuve | `cat out/p1` |
+| Corriger | `./scripts/apply-mitigation.sh` |
+| Vérifier échec | `./scripts/exploit.sh` (doit échouer) |
+| Restaurer vuln. | `./scripts/restore-vulnerable.sh` |
+| Arrêter | `./scripts/down.sh` |
+
+### ActiveMQ
+
+| Action | Commande |
+|--------|----------|
+| Démarrer | `cd CVE-2023-46604-activemq && ./scripts/up.sh` |
+| Exploiter + preuve | `./scripts/exploit.sh` |
+| Vérifier preuve | `./scripts/verify.sh` |
+| Corriger | `./scripts/apply-mitigation.sh` |
+| Vérifier échec | `./scripts/exploit.sh` puis `./scripts/verify.sh` |
+| Restaurer vuln. | `./scripts/restore-vulnerable.sh` |
+| Arrêter | `./scripts/down.sh` |
+
+---
+
+## Dépannage rapide
+
+| Problème | Piste |
+|----------|--------|
+| php2shell : `LIBPHP_LEAK_FAILED` | Relancer `./scripts/up.sh` (régénère `out/offsets.env`), relancer `./scripts/exploit.sh` |
+| php2shell : permission sur `out/` | `chmod 777 out` puis `./scripts/up.sh` |
+| ActiveMQ : pas de fichier dans `/tmp` | Vérifier `./scripts/host-ip.sh` et que le port 6666 n’est pas bloqué ; relancer `./scripts/up.sh` |
+| ActiveMQ : conteneur en restart loop | Vérifier `ACTIVEMQ_OPTS=-XX:-UseContainerSupport` dans `docker-compose.yml` ; voir logs `docker logs activemq-cve-2023-46604` |
+| ActiveMQ : `up.sh` timeout | La console peut répondre **401** : le script l’accepte comme « service démarré » |
+| Les deux labs en même temps | Ports distincts (8088 vs 61616/8161) — pas de conflit |
+
+---
+
+## Structure des dossiers
+
+```
+Projet-Pratique-3-Labs/
+├── README.md                          ← ce document (support vidéo)
+├── CVE-2026-109618-php2shell/
+│   ├── poc_109618.py
+│   ├── docker/                        # compose + php.ini + Apache
+│   ├── mitigations/
+│   ├── scripts/
+│   └── out/                           # offsets.env, p1 (preuve)
+└── CVE-2023-46604-activemq/
+    ├── docker-compose.yml
+    ├── poc.py, poc.xml
+    ├── mitigations/                   # activemq *.xml
+    └── scripts/
+```
+
+Bonne enregistrement.

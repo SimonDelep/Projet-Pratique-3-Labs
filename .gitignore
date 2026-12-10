@@ -1,0 +1,8 @@
+# Preuves d'exploit (regénérées par les scripts)
+**/out/p1
+**/__pycache__/
+*.pyc
+.DS_Store
+
+# Copie runtime ActiveMQ (générée par up.sh)
+CVE-2023-46604-activemq/mitigations/activemq.runtime.xml
