@@ -23,7 +23,7 @@ Répertoire de travail :
 cd CVE-2026-109618-php2shell
 ```
 
-### Étape 1 — Chargement de l’environnement (10 pts)
+### Étape 1 — Chargement de l’environnement
 
 **À montrer :** terminal, commandes, `docker ps`, nom d’image.
 
@@ -38,19 +38,18 @@ docker ps --filter name=php2shell-target
 
 ---
 
-### Étape 2 — Présentation de la vulnérabilité (10 pts)
-
-**À montrer :** ce README (schémas + tableaux ci-dessous), puis éventuellement `docker/php.ini`.
+### Étape 2 — Présentation de la vulnérabilité
 
 #### Identité des CVE
 
 | Champ | Détail |
 |-------|--------|
-| **CVE-2026-109618** | RCE via requêtes HTTP **multipart** et **`session.upload_progress`** (RFC 1867) |
-| **CVE-2026-109619** | Même famille **php2shell** — état global PHP **obsolète** après **OOM** pendant le traitement |
+| **CVE-2026-109618** | RCE via requêtes HTTP |
+| **CVE-2026-109619** | Même famille **php2shell** |
 | **Gravité** | Critique, **sans authentification** depuis le réseau |
 | **Notre version** | `php:8.4.26-apache` (volontairement vulnérable) |
-| **Consigne cours** | Durcissement **sans** upgrade PHP (patch éditeur cité seulement en contexte) |
+| **Critère de réussite** | `./scripts/exploit.sh` affiche `PROOF:` et le fichier `out/p1` contient la sortie de `id` (**www-data**) |
+| **Critère d’échec** | Après correctif : pas de `PROOF`, pas de `out/p1` (ex. `HEAP_LEAK_FAILED` / exploit sans effet) |
 
 #### Vecteur d’attaque (ce que l’attaquant envoie)
 
@@ -87,7 +86,19 @@ flowchart TB
   REQ --> OOM --> UAF --> EXEC --> OUT
 ```
 
-**Résumé oral (30 s) :** le PoC envoie du multipart qui **active** le suivi de progression d’upload en session. Des **pointeurs** dans un `HashTable` interne deviennent invalides après **OOM** ; l’attaquant **rejoue** des requêtes pour fuiter des adresses (stages 1–2) puis **forcer** un appel à **`system()`** (stage 3) — d’où la commande `id` dans `/out/p1`.
+**Explication case par case (flux ci-dessus) :**
+
+| Étape du flux | Ce qui se passe |
+|---------------|-----------------|
+| **poc_109618.py** | Le script attaquant prépare et envoie la séquence de requêtes HTTP. |
+| **POST multipart** | Requête `multipart/form-data` vers `index.php` (vecteur réseau). |
+| **Apache mod_php** | Un worker PHP traite la requête dans le même processus (prefork). |
+| **session.upload_progress** | PHP active le suivi de progression d’upload en session (RFC 1867). |
+| **HashTable progression** | Des **pointeurs** vers des structures internes sont enregistrés dans un tableau de progression. |
+| **OOM (memory_limit 8M)** | Un champ multipart trop gros dépasse la limite mémoire ; PHP entre en erreur / recycle la mémoire. |
+| **UAF / état incohérent** | Les pointeurs ou l’état global ne correspondent plus à une mémoire valide (**CVE-2026-109618** ; variante **109619** sur d’autres états globaux). |
+| **zend_call_function → system** | Requêtes suivantes (stages 1–2 : fuites d’adresses ; stage 3 : tas forgé) détournent un appel interne vers **`system()`**. |
+| **/out/p1** | La commande `id` s’exécute ; la sortie est écrite dans le fichier de preuve monté depuis le conteneur. |
 
 #### Chaîne séquentielle (stages du PoC)
 
@@ -140,11 +151,11 @@ flowchart LR
 | **`php.ini`** | Active le chemin vulnérable + limite mémoire basse |
 | **Application / BDD** | **Non impliquées** |
 
-#### Amorce du correctif (transition vers étapes 5–7)
+#### Amorce du correctif
 
 La primitive exploitée est **`session.upload_progress.enabled = On`** (souvent **par défaut**). Elle emprunte le code vulnérable dans **`ext/session`**.
 
-**Correctif qu’on appliquera plus tard (même version 8.4.26) :**
+**Correctif prévu (même version 8.4.26) :**
 
 ```ini
 session.upload_progress.enabled = Off
@@ -154,11 +165,9 @@ session.upload_progress.enabled = Off
 - On supprime seulement le **suivi de progression stocké en session** → le PoC **ne peut plus armer** la chaîne.
 - Fichier lab : `mitigations/php.ini.hardened`
 
-**Phrase de transition vers l’étape 3 :** *« Je montre maintenant l’exploit avec `./scripts/exploit.sh`. »*
-
 ---
 
-### Étape 3 — Démonstration de l’exploit (10 pts)
+### Étape 3 — Démonstration de l’exploit
 
 ```bash
 ./scripts/exploit.sh
@@ -179,7 +188,7 @@ cat out/p1
 
 ---
 
-### Étape 4 — Pourquoi l’exploit fonctionne (20 pts)
+### Étape 4 — Pourquoi l’exploit fonctionne
 
 **Fil narratif suggéré :**
 
@@ -192,7 +201,7 @@ cat out/p1
 
 ---
 
-### Étape 5 — Correctif proposé et justifié (20 pts)
+### Étape 5 — Correctif proposé et justifié
 
 **Correctif retenu :** désactiver le mécanisme vulnérable dans la configuration PHP **sans changer de version** :
 
@@ -212,7 +221,7 @@ Fichier de référence : `mitigations/php.ini.hardened`
 
 ---
 
-### Étape 6 — Application du correctif (20 pts)
+### Étape 6 — Application du correctif
 
 ```bash
 ./scripts/apply-mitigation.sh
@@ -228,7 +237,7 @@ La valeur doit être **Off**. L’image Docker reste **8.4.26**.
 
 ---
 
-### Étape 7 — L’exploit ne fonctionne plus (10 pts)
+### Étape 7 — L’exploit ne fonctionne plus
 
 ```bash
 rm -f out/p1
@@ -259,7 +268,7 @@ Répertoire de travail :
 cd CVE-2023-46604-activemq
 ```
 
-### Étape 1 — Chargement de l’environnement Vulhub (10 pts)
+### Étape 1 — Chargement de l’environnement Vulhub
 
 ```bash
 ./scripts/up.sh
@@ -278,7 +287,7 @@ Configuration montée : `mitigations/activemq.runtime.xml` (mode vulnérable au 
 
 ---
 
-### Étape 2 — Présentation de la vulnérabilité (10 pts)
+### Étape 2 — Présentation de la vulnérabilité
 
 - **CVE-2023-46604** : désérialisation non sécurisée sur le protocole **OpenWire** (TCP 61616).
 - Versions ActiveMQ **&lt; 5.18.2** affectées ; ici **5.17.3** volontairement.
@@ -287,7 +296,7 @@ Configuration montée : `mitigations/activemq.runtime.xml` (mode vulnérable au 
 
 ---
 
-### Étape 3 — Démonstration de l’exploit (10 pts)
+### Étape 3 — Démonstration de l’exploit
 
 ```bash
 ./scripts/exploit.sh
@@ -319,7 +328,7 @@ Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis l
 
 ---
 
-### Étape 4 — Pourquoi l’exploit fonctionne (20 pts)
+### Étape 4 — Pourquoi l’exploit fonctionne
 
 **Fil narratif :**
 
@@ -333,7 +342,7 @@ Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis l
 
 ---
 
-### Étape 5 — Correctif proposé et justifié (20 pts)
+### Étape 5 — Correctif proposé et justifié
 
 **Correctif retenu :** sur la version **5.17.3**, **désactiver le connecteur OpenWire** dans `activemq.xml` (fichier `mitigations/activemq.mitigated.xml`).
 
@@ -347,7 +356,7 @@ Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis l
 
 ---
 
-### Étape 6 — Application du correctif (20 pts)
+### Étape 6 — Application du correctif
 
 ```bash
 ./scripts/apply-mitigation.sh
@@ -357,7 +366,7 @@ Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis l
 
 ---
 
-### Étape 7 — L’exploit ne fonctionne plus (10 pts)
+### Étape 7 — L’exploit ne fonctionne plus
 
 ```bash
 ./scripts/exploit.sh || true
