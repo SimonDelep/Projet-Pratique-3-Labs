@@ -58,6 +58,21 @@ docker ps --filter name=php2shell-target
 - Pas de compte ni de session légitime requise pour la démo
 - Outil : `poc_109618.py` (enchaîne plusieurs requêtes HTTP)
 
+#### Fonctionnement du PoC (`poc_109618.py`)
+
+Le script ne fait pas qu’une seule requête « magique » : il enchaîne **plusieurs échanges HTTP** avec le même worker Apache/PHP, en s’appuyant sur le vecteur multipart décrit ci-dessus. Chaque étape prépare la suivante jusqu’à l’exécution de la commande **`id`**, dont la sortie est redirigée vers **`/out/p1`** dans le conteneur (fichier visible sur l’hôte en `out/p1` grâce au volume Docker).
+
+| Phase | Rôle | En bref |
+|-------|------|---------|
+| **Préparation** | `./scripts/up.sh` | Démarre le lab et génère `docker/offsets.env` (emplacements de `system` / `zval_ptr_dtor` dans `libphp.so` pour cette image). |
+| **Stage 0** | Rotation du worker | Une requête « d’abandon » force Apache à repartir sur un worker propre (tas plus prévisible). |
+| **Stage 1** | Fuite tas (heap) | Multipart + dépassement de `memory_limit` (8M) : le PoC récupère une **adresse de base** du allocateur Zend (alignement 2 Mo). |
+| **Stage 2** | Fuite `libphp.so` | Nouvelle requête multipart qui exploite la progression de session : le PoC déduit la **base de la bibliothèque PHP** chargée en mémoire. |
+| **Stage 3** | Corruption + RCE | Dernières requêtes : structures forgées dans le tas ; à l’arrêt de la requête PHP appelle en détournement **`system()`** avec la commande courte `id>/out/p1` (limite de taille du chargeur). |
+| **Vérification** | Preuve | Le script lit `out/p1` : si le contenu ressemble à la sortie de `id`, il affiche `PROOF:` (utilisateur **www-data**). |
+
+**À retenir pour l’oral :** sans authentification, tout part du **POST multipart** et de **`session.upload_progress`** ; les stages 1–2 servent à **contourner l’ASLR** (adresses qui changent à chaque démarrage) ; le stage 3 **matérialise** l’exécution. Le stage 3 peut échouer sur un essai donné (tas sensible) : `./scripts/exploit.sh` **relance** plusieurs passes complètes si besoin.
+
 #### Flux d’attaque (vue d’ensemble)
 
 ```mermaid
@@ -181,8 +196,6 @@ session.upload_progress.enabled = Off
 ```bash
 cat out/p1
 ```
-
-**Explication courte :** Le script `poc_109618.py` enchaîne plusieurs requêtes HTTP pour fuiter des adresses mémoire puis déclencher l’exécution de la commande `id` (écrite dans `/out/p1` dans le conteneur).
 
 **Note technique :** `up.sh` génère `docker/offsets.env` (symboles dans `libphp.so`). Sans cela, l’étape 2 du PoC peut échouer. Le **stage 3** peut échouer une fois sur deux : `exploit.sh` relance automatiquement la chaîne (jusqu’à 6 fois) en redémarrant le conteneur entre les passes.
 
