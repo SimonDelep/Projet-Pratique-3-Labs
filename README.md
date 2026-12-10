@@ -66,7 +66,7 @@ cat out/p1
 
 **Explication courte :** Le script `poc_109618.py` enchaîne plusieurs requêtes HTTP pour fuiter des adresses mémoire puis déclencher l’exécution de la commande `id` (écrite dans `/out/p1` dans le conteneur).
 
-**Note technique :** `up.sh` génère `out/offsets.env` (symboles dans `libphp.so`). Sans cela, l’étape 2 du PoC peut échouer.
+**Note technique :** `up.sh` génère `out/offsets.env` (symboles dans `libphp.so`). Sans cela, l’étape 2 du PoC peut échouer. Le **stage 3** peut échouer une fois sur deux : `exploit.sh` relance automatiquement la chaîne (jusqu’à 6 fois) en redémarrant le conteneur entre les passes.
 
 ---
 
@@ -303,6 +303,7 @@ Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis l
 
 | Problème | Piste |
 |----------|--------|
+| php2shell : stages 1–2 OK mais `EXPLOIT_FAILED` au stage 3 | **Normal** (exploit probabiliste). Relancer `./scripts/exploit.sh` (plusieurs passes + restart auto) ou `MAX_RUNS=10 ./scripts/exploit.sh` |
 | php2shell : `LIBPHP_LEAK_FAILED` | Relancer `./scripts/up.sh` (régénère `out/offsets.env`), relancer `./scripts/exploit.sh` |
 | php2shell : permission sur `out/` | `chmod 777 out` puis `./scripts/up.sh` |
 | ActiveMQ : pas de fichier dans `/tmp` | Vérifier `./scripts/host-ip.sh` et que le port 6666 n’est pas bloqué ; relancer `./scripts/up.sh` |
