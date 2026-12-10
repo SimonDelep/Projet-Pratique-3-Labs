@@ -40,16 +40,121 @@ docker ps --filter name=php2shell-target
 
 ### Étape 2 — Présentation de la vulnérabilité (10 pts)
 
-Support détaillé avec **schémas Mermaid**, périmètre « ce qui est touché » et **transition vers le correctif** :  
-→ [`CVE-2026-109618-php2shell/docs/ETAPE2-PRESENTATION.md`](CVE-2026-109618-php2shell/docs/ETAPE2-PRESENTATION.md)
+**À montrer :** ce README (schémas + tableaux ci-dessous), puis éventuellement `docker/php.ini`.
 
-**Points à couvrir (résumé) :**
+#### Identité des CVE
 
-- **CVE-2026-109618** : exécution de code à distance via requêtes HTTP multipart et mécanisme **session upload progress** (RFC 1867).
-- **CVE-2026-109619** (liée) : autres chemins d’état global obsolète après OOM — même famille « php2shell ».
-- Gravité élevée ; correctifs éditeur existent, mais le projet impose un **durcissement sans upgrade**.
-- Vecteur : **POST multipart**, sans authentification, vers une page PHP (ici `index.php`).
-- **Amorce correctif** : `session.upload_progress.enabled = Off` coupe le chemin de code dans **ext/session** (détail en étape 5).
+| Champ | Détail |
+|-------|--------|
+| **CVE-2026-109618** | RCE via requêtes HTTP **multipart** et **`session.upload_progress`** (RFC 1867) |
+| **CVE-2026-109619** | Même famille **php2shell** — état global PHP **obsolète** après **OOM** pendant le traitement |
+| **Gravité** | Critique, **sans authentification** depuis le réseau |
+| **Notre version** | `php:8.4.26-apache` (volontairement vulnérable) |
+| **Consigne cours** | Durcissement **sans** upgrade PHP (patch éditeur cité seulement en contexte) |
+
+#### Vecteur d’attaque (ce que l’attaquant envoie)
+
+- Méthode **`POST`** vers `http://127.0.0.1:8088/index.php`
+- Corps **`multipart/form-data`** avec notamment le champ **`PHP_SESSION_UPLOAD_PROGRESS`**
+- Pas de compte ni de session légitime requise pour la démo
+- Outil : `poc_109618.py` (enchaîne plusieurs requêtes HTTP)
+
+#### Flux d’attaque (vue d’ensemble)
+
+```mermaid
+flowchart TB
+  subgraph attacker [Attaquant]
+    POC[poc_109618.py]
+  end
+  subgraph network [HTTP]
+    REQ["POST multipart\nmultipart/form-data"]
+  end
+  subgraph apache [Apache mod_php php 8.4.26]
+    WORKER[1 worker prefork]
+  end
+  subgraph php_core [Coeur PHP ext/session]
+    PROGRESS["session.upload_progress\nRFC 1867"]
+    HASH["HashTable progression\npointeurs zval fragiles"]
+    OOM["OOM depasse memory_limit 8M"]
+    UAF["Etat memoire incoherent / UAF"]
+    EXEC["zend_call_function vers system"]
+  end
+  subgraph proof [Preuve]
+    OUT["fichier /out/p1\nsortie de id"]
+  end
+  POC --> REQ --> WORKER
+  WORKER --> PROGRESS --> HASH
+  REQ --> OOM --> UAF --> EXEC --> OUT
+```
+
+**Résumé oral (30 s) :** le PoC envoie du multipart qui **active** le suivi de progression d’upload en session. Des **pointeurs** dans un `HashTable` interne deviennent invalides après **OOM** ; l’attaquant **rejoue** des requêtes pour fuiter des adresses (stages 1–2) puis **forcer** un appel à **`system()`** (stage 3) — d’où la commande `id` dans `/out/p1`.
+
+#### Chaîne séquentielle (stages du PoC)
+
+```mermaid
+sequenceDiagram
+  participant A as Attaquant_PoC
+  participant H as Apache_PHP
+  participant S as upload_progress
+  participant M as Tas_memoire
+
+  A->>H: Stage 0 rotation worker HTTP
+  A->>H: Stage 1 multipart + OOM
+  H->>S: Met a jour progression session
+  S->>M: Publie ou libere pointeurs HashTable
+  A->>H: Stage 2 fuite adresse libphp.so
+  H-->>A: Indices via comportement reponse
+  A->>H: Stage 3 structures forgees
+  H->>M: Reutilisation tas corrompu
+  H->>H: Appel detourne system
+  H-->>A: Commande executee preuve out/p1
+```
+
+#### Ce qui est touché — et ce qui ne l’est pas
+
+```mermaid
+flowchart LR
+  subgraph touched [Touché par la CVE]
+    A[PHP core ext/session]
+    B[php_session_rfc1867_callback]
+    C[HashTable upload progress]
+    D[libphp.so tas Zend MM]
+  end
+  subgraph config [Leviers dans notre lab]
+    G["upload_progress.enabled On"]
+    H["memory_limit 8M"]
+    I[Apache 1 seul worker]
+  end
+  subgraph safe [Pas requis pour exploiter]
+    E[index.php trivial]
+    F[Auth BDD code metier]
+  end
+  config --> A --> B --> C --> D
+```
+
+| Composant | Rôle |
+|-----------|------|
+| **`index.php`** | Simple point d’entrée HTTP ; pas de faille applicative |
+| **`ext/session`** | **Cœur du bug** — logique RFC 1867 upload progress |
+| **Apache mod_php** | Vecteur confirmé (worker long vécu) |
+| **`php.ini`** | Active le chemin vulnérable + limite mémoire basse |
+| **Application / BDD** | **Non impliquées** |
+
+#### Amorce du correctif (transition vers étapes 5–7)
+
+La primitive exploitée est **`session.upload_progress.enabled = On`** (souvent **par défaut**). Elle emprunte le code vulnérable dans **`ext/session`**.
+
+**Correctif qu’on appliquera plus tard (même version 8.4.26) :**
+
+```ini
+session.upload_progress.enabled = Off
+```
+
+- Les **uploads de fichiers** classiques restent possibles.
+- On supprime seulement le **suivi de progression stocké en session** → le PoC **ne peut plus armer** la chaîne.
+- Fichier lab : `mitigations/php.ini.hardened`
+
+**Phrase de transition vers l’étape 3 :** *« Je montre maintenant l’exploit avec `./scripts/exploit.sh`. »*
 
 ---
 
