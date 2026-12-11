@@ -22,7 +22,7 @@ cd CVE-2026-109618-php2shell
 docker ps --filter name=php2shell-target
 ```
 
-**Explication à dire :** On déploie l’image officielle **`php:8.4.26-apache`** (Docker Hub, vérification annexe). Le lab monte un `php.ini` volontairement propice à l’exploit (`memory_limit` 8M, `session.upload_progress.enabled` activé) et Apache en **prefork à un seul worker**, comme requis par le PoC.
+On déploie l’image officielle **`php:8.4.26-apache`** (Docker Hub, vérification annexe). Le lab monte un `php.ini` volontairement propice à l’exploit (`memory_limit` 8M, `session.upload_progress.enabled` activé) et Apache en **prefork à un seul worker**, comme requis par le PoC.
 
 **Vérification annexe :** [https://hub.docker.com/_/php](https://hub.docker.com/_/php) — image maintenue par Docker Library.
 
@@ -58,10 +58,11 @@ Le script ne fait pas qu’une seule requête « magique » : il enchaîne **plu
 | **Stage 0** | Rotation du worker | Une requête « d’abandon » force Apache à repartir sur un worker propre (tas plus prévisible). |
 | **Stage 1** | Fuite tas (heap) | Multipart + dépassement de `memory_limit` (8M) : le PoC récupère une **adresse de base** du allocateur Zend (alignement 2 Mo). |
 | **Stage 2** | Fuite `libphp.so` | Nouvelle requête multipart qui exploite la progression de session : le PoC déduit la **base de la bibliothèque PHP** chargée en mémoire. |
-| **Stage 3** | Corruption + RCE | Dernières requêtes : structures forgées dans le tas ; à l’arrêt de la requête PHP appelle en détournement **`system()`** avec la commande courte `id>/out/p1` (limite de taille du chargeur). |
+| **Stage 3** | Corruption du tas | Dernières requêtes multipart : placement de **structures forgées** (fausses références / `HashTable`) aux adresses calculées grâce aux fuites ; préparation du détournement à la fin du cycle de requête. |
+| **Stage 4** | Exécution du payload | Lors du nettoyage de session, PHP suit un pointeur corrompu et appelle en détournement **`system()`** avec le **payload** shell court `id>/out/p1` (max. 14 caractères dans le chargeur mémoire). La commande s’exécute sous **www-data**. |
 | **Vérification** | Preuve | Le script lit `out/p1` : si le contenu ressemble à la sortie de `id`, il affiche `PROOF:` (utilisateur **www-data**). |
 
-**À retenir pour l’oral :** sans authentification, tout part du **POST multipart** et de **`session.upload_progress`** ; les stages 1–2 servent à **contourner l’ASLR** (adresses qui changent à chaque démarrage) ; le stage 3 **matérialise** l’exécution. Le stage 3 peut échouer sur un essai donné (tas sensible) : `./scripts/exploit.sh` **relance** plusieurs passes complètes si besoin.
+**À retenir pour l’oral :** sans authentification, tout part du **POST multipart** et de **`session.upload_progress`** ; les stages **1–2** contournent l’**ASLR** ; le stage **3** prépare la corruption ; le stage **4** **exécute** le payload. Les stages 3–4 peuvent échouer sur un essai donné (tas sensible) : `./scripts/exploit.sh` **relance** plusieurs passes complètes si besoin.
 
 #### Flux d’attaque (vue d’ensemble)
 
@@ -102,8 +103,9 @@ flowchart TB
 | **HashTable progression** | Des **pointeurs** vers des structures internes sont enregistrés dans un tableau de progression. |
 | **OOM (memory_limit 8M)** | Un champ multipart trop gros dépasse la limite mémoire ; PHP entre en erreur / recycle la mémoire. |
 | **UAF / état incohérent** | Les pointeurs ou l’état global ne correspondent plus à une mémoire valide (**CVE-2026-109618** ; variante **109619** sur d’autres états globaux). |
-| **zend_call_function → system** | Requêtes suivantes (stages 1–2 : fuites d’adresses ; stage 3 : tas forgé) détournent un appel interne vers **`system()`**. |
-| **/out/p1** | La commande `id` s’exécute ; la sortie est écrite dans le fichier de preuve monté depuis le conteneur. |
+| **Stage 3 (corruption)** | Requêtes suivantes : tas forgé aux adresses connues (après fuites stages 1–2). |
+| **Stage 4 (system / payload)** | Fin de requête : appel détourné vers **`system()`** avec `id>/out/p1`. |
+| **/out/p1** | Sortie de `id` sur disque — preuve lue par le PoC (`PROOF:`). |
 
 #### Chaîne séquentielle (stages du PoC)
 
@@ -122,8 +124,9 @@ sequenceDiagram
   H-->>A: Indices via comportement reponse
   A->>H: Stage 3 structures forgees
   H->>M: Reutilisation tas corrompu
-  H->>H: Appel detourne system
-  H-->>A: Commande executee preuve out/p1
+  Note over H: Stage 4 fin de requete shutdown session
+  H->>H: Appel detourne system payload id
+  H-->>A: Preuve ecrite dans out/p1
 ```
 
 #### Ce qui est touché — et ce qui ne l’est pas
@@ -257,29 +260,152 @@ cd CVE-2023-46604-activemq
 
 ### Étape 1 — Chargement de l’environnement Vulhub
 
+**À montrer :** terminal, commandes, `docker ps`, nom d’image.
+
 ```bash
 ./scripts/up.sh
 docker ps --filter name=activemq-cve-2023-46604
 curl -sI http://127.0.0.1:8161/ | head -5
 ```
 
-**Explication :** Environnement **[Vulhub](https://github.com/vulhub/vulhub)** : image `vulhub/activemq:5.17.3`, binaire ActiveMQ téléchargé depuis `archive.apache.org` (voir Dockerfile dans `vulhub/base/activemq/5.17.3/`). Ports utiles :
+**Explication à dire :** environnement **[Vulhub](https://github.com/vulhub/vulhub)** — image **`vulhub/activemq:5.17.3`**, binaire ActiveMQ depuis `archive.apache.org` (Dockerfile `vulhub/base/activemq/5.17.3/`). Le broker charge `mitigations/activemq.runtime.xml` en mode **vulnérable** (connecteur OpenWire actif).
 
 | Port | Rôle |
 |------|------|
-| 8161 | Console web |
-| 61616 | **OpenWire** (vecteur de la CVE) |
+| **8161** | Console web (souvent **401** sans login — normal) |
+| **61616** | **OpenWire** — vecteur de la CVE |
 
-Configuration montée : `mitigations/activemq.runtime.xml` (mode vulnérable au démarrage).
+**Vérification annexe :** tarball officiel Apache sur [archive.apache.org](https://archive.apache.org/dist/activemq/).
 
 ---
 
 ### Étape 2 — Présentation de la vulnérabilité
 
-- **CVE-2023-46604** : désérialisation non sécurisée sur le protocole **OpenWire** (TCP 61616).
-- Versions ActiveMQ **&lt; 5.18.2** affectées ; ici **5.17.3** volontairement.
-- Un attaquant avec accès réseau au broker peut envoyer des types de classes sérialisées malveillantes → **RCE**.
-- Référence : [avis Apache](https://activemq.apache.org/news/cve-2023-46604).
+#### Identité de la CVE
+
+| Champ | Détail |
+|-------|--------|
+| **CVE-2023-46604** | RCE via requêtes **réseau** sur le protocole **OpenWire** (désérialisation Java) |
+| **Gravité** | Élevée — accès réseau au port **61616**, **sans authentification** broker pour cette chaîne |
+| **Notre version** | ActiveMQ **5.17.3** (Vulhub), &lt; 5.18.2 affecté |
+| **Référence** | [Avis Apache](https://activemq.apache.org/news/cve-2023-46604) |
+| **Critère de réussite** | `./scripts/exploit.sh` puis `./scripts/verify.sh` : fichier **`/tmp/activeMQ-RCE-success`** dans le conteneur |
+| **Critère d’échec** | Après correctif : pas de fichier dans `/tmp` ; OpenWire indisponible ou payload sans effet |
+
+#### Vecteur d’attaque (ce que l’attaquant envoie)
+
+- Connexion **TCP** vers **`127.0.0.1:61616`** (OpenWire, pas la console web 8161)
+- Trame binaire construite par **`poc.py`** : nom de classe Java + **URL** vers un fichier XML hostile
+- Fichier **`poc.xml`** hébergé sur un **serveur HTTP** de l’attaquant (port **6666** sur la machine hôte)
+- Pas d’identifiant ActiveMQ requis pour cette démonstration Vulhub
+- Outils : `poc.py`, `poc.xml`, `./scripts/exploit.sh`
+
+#### Fonctionnement du PoC (`poc.py` + `poc.xml`)
+
+L’attaque combine **deux canaux** : HTTP (hébergement du XML) et **OpenWire** (déclenchement côté broker). Le broker Java doit pouvoir **télécharger** `poc.xml` depuis l’hôte : l’URL utilise l’IP retournée par `./scripts/host-ip.sh` (souvent **pas** `127.0.0.1` vu depuis le conteneur).
+
+| Phase | Rôle | En bref |
+|-------|------|---------|
+| **Préparation** | `./scripts/up.sh` | Démarre le broker 5.17.3 avec OpenWire sur 61616 ; copie `activemq.vulnerable.xml` → `activemq.runtime.xml`. |
+| **Stage 1** | Serveur HTTP (`poc.xml`) | `python3 -m http.server 6666` expose le bean Spring malveillant à une URL joignable par le conteneur. |
+| **Stage 2** | Trame OpenWire | `poc.py` ouvre une socket vers **61616** et envoie une trame qui instancie `ClassPathXmlApplicationContext` avec l’URL du XML. |
+| **Stage 3** | Chargement / désérialisation | Le broker charge le XML distant ; Spring parse les beans définis dans `poc.xml`. |
+| **Stage 4** | Exécution du payload | Bean `ProcessBuilder` avec `init-method="start"` → processus **`touch /tmp/activeMQ-RCE-success`**. |
+| **Vérification** | Preuve | `./scripts/verify.sh` ou `docker exec … ls /tmp/activeMQ-RCE-success`. |
+
+**À retenir pour l’oral :** la faille n’est pas dans `poc.xml` seul — c’est la **confiance** du broker OpenWire envers des **types Java sérialisés** et un **chargement XML distant**. Sans OpenWire exposé, la chaîne n’a pas de cible.
+
+#### Flux d’attaque (vue d’ensemble)
+
+```mermaid
+flowchart TB
+  subgraph attacker [Attaquant]
+    POC[poc.py + poc.xml]
+    HTTPsrv["http.server 6666"]
+  end
+  subgraph network [Reseau]
+    OW["TCP 61616 OpenWire"]
+    GET["GET poc.xml"]
+  end
+  subgraph broker [ActiveMQ 5.17.3 JVM]
+    DESER["Deserialisation OpenWire"]
+    SPRING["ClassPathXmlApplicationContext"]
+    PB["ProcessBuilder.start"]
+  end
+  subgraph proof [Preuve]
+    TMP["/tmp/activeMQ-RCE-success"]
+  end
+  POC --> OW --> DESER --> SPRING
+  SPRING --> GET
+  HTTPsrv --> GET
+  SPRING --> PB --> TMP
+```
+
+**Explication case par case (flux ci-dessus) :**
+
+| Étape du flux | Ce qui se passe |
+|---------------|-----------------|
+| **poc.py** | Construit et envoie la trame OpenWire (classe + URL XML). |
+| **TCP 61616** | Protocole OpenWire exposé ; pas de filtrage de classe dans la version vulnérable. |
+| **http.server 6666** | Sert `poc.xml` sur l’IP hôte visible depuis Docker. |
+| **ClassPathXmlApplicationContext** | Classe Spring instanciée par le broker ; le constructeur **fetch** l’URL externe. |
+| **poc.xml** | Définit un bean `java.lang.ProcessBuilder` (commande `touch`). |
+| **Stage 4 — payload** | `start()` lance le processus ; fichier créé dans `/tmp`. |
+| **activeMQ-RCE-success** | Preuve d’exécution de code sur le broker. |
+
+#### Chaîne séquentielle (stages du PoC)
+
+```mermaid
+sequenceDiagram
+  participant A as Attaquant_scripts
+  participant H as HTTP_hote_6666
+  participant B as ActiveMQ_61616
+
+  A->>H: Stage 1 demarre serveur poc.xml
+  A->>B: Stage 2 poc.py trame OpenWire
+  B->>H: Stage 3 GET poc.xml
+  B->>B: Parse Spring ProcessBuilder
+  B->>B: Stage 4 touch /tmp/activeMQ-RCE-success
+  A->>B: verify.sh constate fichier /tmp
+```
+
+#### Ce qui est touché — et ce qui ne l’est pas
+
+```mermaid
+flowchart LR
+  subgraph touched [Touché]
+    A[OpenWire port 61616]
+    B[Deserialisation broker JVM]
+    C[Classpath Spring ActiveMQ]
+    D[Chargement XML distant]
+  end
+  subgraph config [Lab]
+    G[activemq.runtime.xml OpenWire ON]
+  end
+  subgraph safe [Pas requis]
+    E[Console web 8161 login]
+    F[Code applicatif custom]
+  end
+  config --> A --> B --> C --> D
+```
+
+| Composant | Rôle |
+|-----------|------|
+| **OpenWire (61616)** | **Vecteur** — entrée réseau de l’exploit |
+| **Broker JVM** | Désérialise et instancie des classes non restreintes |
+| **Spring (embarqué)** | Charge le XML distant et crée `ProcessBuilder` |
+| **Console 8161** | Admin web — **non utilisée** dans cette démo |
+| **Correctif 5.18.2+** | Patch éditeur — **pas** notre solution notée |
+
+#### Amorce du correctif
+
+La surface exploitable est le **connecteur OpenWire** dans `activemq.xml` :
+
+```xml
+<transportConnector name="openwire" uri="tcp://0.0.0.0:61616?..."/>
+```
+
+**Correctif prévu (toujours 5.17.3) :** commenter / retirer ce connecteur (`mitigations/activemq.mitigated.xml` → `activemq.runtime.xml`, `./scripts/apply-mitigation.sh`). Le broker conserve les autres protocoles du lab ; **OpenWire** n’écoute plus → `poc.py` n’a plus de service cible.
 
 ---
 
@@ -289,57 +415,48 @@ Configuration montée : `mitigations/activemq.runtime.xml` (mode vulnérable au 
 ./scripts/exploit.sh
 ```
 
-Le script :
+**Succès attendu :**
 
-1. Démarre un serveur HTTP local (`python3 -m http.server 6666`) pour servir `poc.xml`.
-2. Envoie une charge OpenWire avec `poc.py` vers `127.0.0.1:61616`.
-3. Vérifie la preuve dans le conteneur.
+- Lignes `Serving poc.xml at http://…:6666/poc.xml` et envoi vers `61616`
+- `[+] Exploit succeeded: /tmp/activeMQ-RCE-success exists.`
 
 **Preuve manuelle :**
 
 ```bash
 ./scripts/verify.sh
-# ou
 docker exec activemq-cve-2023-46604 ls -la /tmp/activeMQ-RCE-success
 ```
 
-Le fichier `/tmp/activeMQ-RCE-success` prouve l’exécution de `touch` défini dans `poc.xml`.
-
-**IP hôte pour le XML :** ActiveMQ (Java) dans Docker doit récupérer `poc.xml` depuis la machine hôte. Le script utilise :
-
-```bash
-./scripts/host-ip.sh
-```
-
-Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis le conteneur** (souvent l’IP source de la route par défaut, pas `127.0.0.1`).
+**Note technique :** si pas de fichier dans `/tmp`, exécuter `./scripts/host-ip.sh` et vérifier que le conteneur atteint cette IP sur le port 6666 (pare-feu, Wi-Fi isolé). Relancer `./scripts/up.sh` puis `./scripts/exploit.sh`.
 
 ---
 
 ### Étape 4 — Pourquoi l’exploit fonctionne
 
-**Fil narratif :**
+Reprendre le tableau **case par case** et la **chaîne séquentielle** (étape 2), en insistant sur :
 
-1. `poc.py` ouvre une socket TCP vers le port **61616** et envoie une trame **OpenWire** conforme au protocole.
-2. Il force le broker à instancier la classe Java `org.springframework.context.support.ClassPathXmlApplicationContext`.
-3. Le constructeur charge une **URL externe** pointant vers `poc.xml` (serveur HTTP de l’attaquant).
-4. Spring parse le XML et crée un bean `java.lang.ProcessBuilder` avec `init-method="start"` → la JVM exécute **`touch /tmp/activeMQ-RCE-success`**.
-5. Problème de fond : **chaîne de désérialisation / chargement distant** non maîtrisée sur un service exposé.
+1. **OpenWire** accepte des messages qui instancient des classes Java arbitraires du classpath.
+2. **`ClassPathXmlApplicationContext`** est une classe « gadget » : son paramètre est une **URL** vers du XML.
+3. L’attaquant contrôle **`poc.xml`** → définition d’un **`ProcessBuilder`** exécuté au démarrage du bean.
+4. **Impact** : RCE au niveau du processus **Java** du broker (ici utilisateur **root** dans le conteneur Vulhub pour `touch`).
 
-
+**À montrer (optionnel) :** extraits de `poc.py` (ligne `classname`) et `poc.xml` (bean `ProcessBuilder`).
 
 ---
 
 ### Étape 5 — Correctif proposé et justifié
 
-**Correctif retenu :** sur la version **5.17.3**, **désactiver le connecteur OpenWire** dans `activemq.xml` (fichier `mitigations/activemq.mitigated.xml`).
+**Correctif retenu :** désactiver le **connecteur OpenWire** dans `activemq.xml` sur la version **5.17.3** encore déployée.
+
+Fichier de référence : `mitigations/activemq.mitigated.xml`
 
 **Justification :**
 
-- La CVE est **spécifique au protocole OpenWire** sur 61616 ; sans ce connecteur, la charge de `poc.py` n’a plus de service cible.
-- Permet de rester sur une version « legacy » tout en supprimant le vecteur, en complément d’un patch ultérieur.
-- Alternative complémentaire : pare-feu bloquant 61616 — utile en défense en profondeur.
+- CVE liée au protocole **OpenWire** sur **61616** ; sans listener, la trame de `poc.py` ne peut pas être traitée.
+- Durcissement **configuration** immédiat sans upgrade broker (AMQP/STOMP restent possibles si activés).
+- Complément possible : firewall sur 61616 (défense en profondeur).
 
-**Ne pas présenter comme *votre* correctif noté :** « installer ActiveMQ 5.18.2+ » seul.
+**Ne pas présenter comme *votre* correctif noté :** « passer à ActiveMQ 5.18.2+ » seul.
 
 ---
 
@@ -349,7 +466,7 @@ Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis l
 ./scripts/apply-mitigation.sh
 ```
 
-Le connecteur `openwire` est commenté dans `mitigations/activemq.mitigated.xml` ; le broker redémarre avec `activemq.runtime.xml` mis à jour. La version d’image reste **5.17.3**.
+**À montrer :** extrait de `activemq.mitigated.xml` (connecteur `openwire` commenté) ; `docker ps` — image toujours **`vulhub/activemq:5.17.3`**.
 
 ---
 
@@ -360,7 +477,7 @@ Le connecteur `openwire` est commenté dans `mitigations/activemq.mitigated.xml`
 ./scripts/verify.sh || true
 ```
 
-**Succès pour la vidéo :** pas de fichier `/tmp/activeMQ-RCE-success` (connexion OpenWire refusée ou payload sans effet).
+**Succès pour la vidéo :** `verify.sh` échoue — **aucun** `/tmp/activeMQ-RCE-success`.
 
 **Réentraînement :**
 
