@@ -166,19 +166,7 @@ flowchart LR
 | **`php.ini`** | Active le chemin vulnérable + limite mémoire basse |
 | **Application / BDD** | **Non impliquées** |
 
-#### Amorce du correctif
 
-La primitive exploitée est **`session.upload_progress.enabled = On`** (souvent **par défaut**). Elle emprunte le code vulnérable dans **`ext/session`**.
-
-**Correctif prévu (même version 8.4.26) :**
-
-```ini
-session.upload_progress.enabled = Off
-```
-
-- Les **uploads de fichiers** classiques restent possibles.
-- On supprime seulement le **suivi de progression stocké en session** → le PoC **ne peut plus armer** la chaîne.
-- Fichier lab : `mitigations/php.ini.hardened`
 
 ---
 
