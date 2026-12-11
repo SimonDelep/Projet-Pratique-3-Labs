@@ -203,7 +203,7 @@ session.upload_progress.enabled = Off
 
 Fichier de référence : `mitigations/php.ini.hardened`
 
-**Justification :**
+
 
 - Le vecteur démontré **dépend** de la progression d’upload en session ; le désactiver supprime la primitive sans casser les uploads fichiers classiques (seule la barre de progression côté session disparaît).
 - Applicable tout de suite sur des versions encore vulnérables en production.
@@ -260,15 +260,12 @@ cd CVE-2023-46604-activemq
 
 ### Étape 1 — Chargement de l’environnement Vulhub
 
-**À montrer :** terminal, commandes, `docker ps`, nom d’image.
-
 ```bash
 ./scripts/up.sh
 docker ps --filter name=activemq-cve-2023-46604
 curl -sI http://127.0.0.1:8161/ | head -5
 ```
-
-**Explication à dire :** environnement **[Vulhub](https://github.com/vulhub/vulhub)** — image **`vulhub/activemq:5.17.3`**, binaire ActiveMQ depuis `archive.apache.org` (Dockerfile `vulhub/base/activemq/5.17.3/`). Le broker charge `mitigations/activemq.runtime.xml` en mode **vulnérable** (connecteur OpenWire actif).
+Environnement **[Vulhub](https://github.com/vulhub/vulhub)** — image **`vulhub/activemq:5.17.3`**, binaire ActiveMQ depuis `archive.apache.org` (Dockerfile `vulhub/base/activemq/5.17.3/`). Le broker charge `mitigations/activemq.runtime.xml` en mode **vulnérable** (connecteur OpenWire actif).
 
 | Port | Rôle |
 |------|------|
@@ -397,17 +394,6 @@ flowchart LR
 | **Console 8161** | Admin web — **non utilisée** dans cette démo |
 | **Correctif 5.18.2+** | Patch éditeur — **pas** notre solution notée |
 
-#### Amorce du correctif
-
-La surface exploitable est le **connecteur OpenWire** dans `activemq.xml` :
-
-```xml
-<transportConnector name="openwire" uri="tcp://0.0.0.0:61616?..."/>
-```
-
-**Correctif prévu (toujours 5.17.3) :** commenter / retirer ce connecteur (`mitigations/activemq.mitigated.xml` → `activemq.runtime.xml`, `./scripts/apply-mitigation.sh`). Le broker conserve les autres protocoles du lab ; **OpenWire** n’écoute plus → `poc.py` n’a plus de service cible.
-
----
 
 ### Étape 3 — Démonstration de l’exploit
 
@@ -432,15 +418,12 @@ docker exec activemq-cve-2023-46604 ls -la /tmp/activeMQ-RCE-success
 ---
 
 ### Étape 4 — Pourquoi l’exploit fonctionne
-
-Reprendre le tableau **case par case** et la **chaîne séquentielle** (étape 2), en insistant sur :
-
 1. **OpenWire** accepte des messages qui instancient des classes Java arbitraires du classpath.
 2. **`ClassPathXmlApplicationContext`** est une classe « gadget » : son paramètre est une **URL** vers du XML.
 3. L’attaquant contrôle **`poc.xml`** → définition d’un **`ProcessBuilder`** exécuté au démarrage du bean.
 4. **Impact** : RCE au niveau du processus **Java** du broker (ici utilisateur **root** dans le conteneur Vulhub pour `touch`).
 
-**À montrer (optionnel) :** extraits de `poc.py` (ligne `classname`) et `poc.xml` (bean `ProcessBuilder`).
+Extraits de `poc.py` (ligne `classname`) et `poc.xml` (bean `ProcessBuilder`).
 
 ---
 
@@ -449,8 +432,6 @@ Reprendre le tableau **case par case** et la **chaîne séquentielle** (étape 2
 **Correctif retenu :** désactiver le **connecteur OpenWire** dans `activemq.xml` sur la version **5.17.3** encore déployée.
 
 Fichier de référence : `mitigations/activemq.mitigated.xml`
-
-**Justification :**
 
 - CVE liée au protocole **OpenWire** sur **61616** ; sans listener, la trame de `poc.py` ne peut pas être traitée.
 - Durcissement **configuration** immédiat sans upgrade broker (AMQP/STOMP restent possibles si activés).
@@ -466,7 +447,7 @@ Fichier de référence : `mitigations/activemq.mitigated.xml`
 ./scripts/apply-mitigation.sh
 ```
 
-**À montrer :** extrait de `activemq.mitigated.xml` (connecteur `openwire` commenté) ; `docker ps` — image toujours **`vulhub/activemq:5.17.3`**.
+Extrait de `activemq.mitigated.xml` (connecteur `openwire` commenté) ; `docker ps` — image toujours **`vulhub/activemq:5.17.3`**.
 
 ---
 
