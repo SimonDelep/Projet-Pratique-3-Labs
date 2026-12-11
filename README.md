@@ -191,7 +191,7 @@ cat out/p1
 
 ### Étape 4 — Pourquoi l’exploit fonctionne
 
-**Fil narratif suggéré :**
+
 
 1. PHP active par défaut le suivi de progression des uploads (`session.upload_progress.enabled`).
 2. Le gestionnaire de session stocke des **pointeurs** vers des buckets dans un `HashTable` de progression.
