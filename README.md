@@ -1,17 +1,9 @@
-# Projet pratique 3 — Guide vidéo (support oral)
-
-Dossier **autonome** pour enregistrer deux vidéos (une par CVE), dans l’ordre imposé par l’énoncé : chargement → présentation → exploit → explication → correctif → application → échec de l’exploit.
+# Projet pratique 3
 
 | Dossier | CVE | Logiciel |
 |---------|-----|----------|
 | [CVE-2026-109618-php2shell/](CVE-2026-109618-php2shell/) | CVE-2026-109618 (+ mention CVE-2026-109619) | PHP (Apache mod_php) |
 | [CVE-2023-46604-activemq/](CVE-2023-46604-activemq/) | CVE-2023-46604 | Apache ActiveMQ 5.17.3 (Vulhub) |
-
-**Prérequis communs :** Docker, Docker Compose, Python 3, `curl`. Travail sur **VM** ; ports en `127.0.0.1` quand c’est possible.
-
-> **ActiveMQ :** le `docker-compose.yml` désactive le support conteneur Java (`-XX:-UseContainerSupport`) et retire le JDWP Vulhub pour éviter un crash JVM sur certains noyaux (cgroup v2). La console web répond souvent en **401** — c’est normal.
-
-**Correctif noté :** configuration / durcissement sur la **même version vulnérable** — pas une simple mise à jour comme seule solution.
 
 ---
 
@@ -24,8 +16,6 @@ cd CVE-2026-109618-php2shell
 ```
 
 ### Étape 1 — Chargement de l’environnement
-
-**À montrer :** terminal, commandes, `docker ps`, nom d’image.
 
 ```bash
 ./scripts/up.sh
@@ -335,7 +325,7 @@ Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis l
 4. Spring parse le XML et crée un bean `java.lang.ProcessBuilder` avec `init-method="start"` → la JVM exécute **`touch /tmp/activeMQ-RCE-success`**.
 5. Problème de fond : **chaîne de désérialisation / chargement distant** non maîtrisée sur un service exposé.
 
-**À montrer brièvement :** extraits de `poc.py` (nom de classe + URL XML) et `poc.xml` (ProcessBuilder).
+
 
 ---
 
@@ -359,7 +349,7 @@ Si l’exploit échoue, vérifier que l’URL affichée est joignable **depuis l
 ./scripts/apply-mitigation.sh
 ```
 
-**À montrer :** le connecteur `openwire` est commenté dans `mitigations/activemq.mitigated.xml` ; le broker redémarre avec `activemq.runtime.xml` mis à jour. La version d’image reste **5.17.3**.
+Le connecteur `openwire` est commenté dans `mitigations/activemq.mitigated.xml` ; le broker redémarre avec `activemq.runtime.xml` mis à jour. La version d’image reste **5.17.3**.
 
 ---
 
