@@ -15,7 +15,7 @@ Dossier **autonome** pour enregistrer deux vidéos (une par CVE), dans l’ordre
 
 ---
 
-## Vidéo 1 — php2shell (CVE-2026-109618)
+## Php2shell (CVE-2026-109618)
 
 Répertoire de travail :
 
@@ -198,8 +198,6 @@ cat out/p1
 3. Une requête multipart volumineuse provoque une pression mémoire (OOM) et des cycles de mise à jour du HashTable : les pointeurs deviennent **invalides** (use-after-free / état incohérent).
 4. L’attaquant réutilise ce tas pour placer des structures contrôlées ; à l’arrêt de la requête, PHP appelle des destructeurs / fonctions internes de manière détournée → **exécution de commande** (`system` / `zif_system`).
 
-**À montrer (optionnel) :** `docker/php.ini` avec `session.upload_progress.enabled = On` et `memory_limit = 8M`.
-
 ---
 
 ### Étape 5 — Correctif proposé et justifié
@@ -216,9 +214,7 @@ Fichier de référence : `mitigations/php.ini.hardened`
 
 - Le vecteur démontré **dépend** de la progression d’upload en session ; le désactiver supprime la primitive sans casser les uploads fichiers classiques (seule la barre de progression côté session disparaît).
 - Applicable tout de suite sur des versions encore vulnérables en production.
-- Alternative (non montée par défaut ici) : `mitigations/.htaccess` bloque les requêtes `multipart/form-data` avant PHP — plus brutal pour les formulaires.
 
-**Ne pas présenter comme *votre* correctif noté :** passer à `php:8.4.27-apache` (correctif éditeur seulement).
 
 ---
 
@@ -228,7 +224,7 @@ Fichier de référence : `mitigations/php.ini.hardened`
 ./scripts/apply-mitigation.sh
 ```
 
-**À montrer :**
+** Commande pour voir le changement au niveua de la configuration :**
 
 ```bash
 docker exec php2shell-target php -i | grep session.upload_progress.enabled
@@ -245,7 +241,7 @@ rm -f out/p1
 ./scripts/exploit.sh
 ```
 
-**Succès pour la vidéo :** le script se termine en erreur (ex. `HEAP_LEAK_FAILED`), **pas** de `PROOF`, pas de `out/p1`.
+**Résultat attendu :** le script se termine en erreur (ex. `HEAP_LEAK_FAILED`), **pas** de `PROOF`, pas de `out/p1`.
 
 **Pour réentraînement seulement :**
 
@@ -261,7 +257,7 @@ rm -f out/p1
 
 ---
 
-## Vidéo 2 — ActiveMQ (CVE-2023-46604)
+## ActiveMQ (CVE-2023-46604)
 
 Répertoire de travail :
 
